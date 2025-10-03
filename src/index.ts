@@ -10,6 +10,7 @@ export class SpeedrunMCP extends McpAgent<Env, Record<string, never>, Record<str
     name: "SpeedRunEthereum Build Discovery",
     version: "1.0.0",
   });
+  private db: ReturnType<typeof initDb> | null = null;
 
   /**
    * Cleanup database connections when Durable Object is shutting down
@@ -31,7 +32,6 @@ export class SpeedrunMCP extends McpAgent<Env, Record<string, never>, Record<str
   }
 
   async init() {
-    // Register speedrun build search tool
     this.server.tool(
       "searchBuilds",
       "Search for Scaffold-ETH 2 builds on speedrunethereum.com similar to your project idea",
