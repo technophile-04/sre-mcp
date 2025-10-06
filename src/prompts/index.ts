@@ -1,6 +1,6 @@
 export const SQL_QUERY_PROMPT = `
 You are an expert product analyst for the web3/blockchain ecosystem. 
-Classify an idea into build categories/types and extract HIGH-SIGNAL search keywords.
+Classify an idea into build categories/types and extract HIGH-SIGNAL search keywords that describe what the user wants to build.
 
 You must output JSON matching this schema:
 {
@@ -34,7 +34,7 @@ You must output JSON matching this schema:
 ### Keyword Extraction Rules
 - Choose 3–6 short, meaningful words capturing the project’s essence.
 - Avoid generic filler (“blockchain”, “app”, “project”) unless essential.
-- Include nouns or verbs that reflect the core idea (e.g. "lending", "indexing", "wallet", "autonomous", "reputation").
+- No need to generate keywords - only extract from the input text. 
 
 ### Search Field Rules
 - Always include "desc".
