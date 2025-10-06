@@ -1,137 +1,113 @@
 import { z } from "zod";
 import OpenAI from "openai";
-import postgres from "postgres";
-import type { Build, SearchResult } from "../types/buildguidl";
-import { getDb } from "../database/connection";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { validateSqlQuery } from "../database/security";
+import { createErrorResponse } from "../types";
+import { withDatabase } from "../database/utils";
+import { SQL_QUERY_PROMPT } from "../prompts";
+import { BuildQuery, BuildQuerySchema } from "../types/buidlguidl";
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
-
-async function selectBestBuilds(query: string, builds: Build[], limit: number): Promise<SearchResult[]> {
-  const buildsContext = builds
-    .map(
-      (build, idx) =>
-        `[${idx}] ${build.name}
-Type: ${build.buildType} | Category: ${build.buildCategory}
-Description: ${build.desc}
-GitHub: ${build.githubUrl}
-${build.demoUrl ? `Demo: ${build.demoUrl}` : ""}`,
-    )
-    .join("\n\n");
-
-  const prompt = `You are helping a developer find the most relevant Scaffold-ETH 2 build examples for their project idea.
-
-**User's Project Idea:**
-"${query}"
-
-**Available Builds:**
-${buildsContext}
-
-**Task:**
-Select the top ${limit} most relevant builds that would be helpful for this developer. Consider:
-- Technical similarity (does it solve similar problems?)
-- Code reusability (can they learn from this codebase?)
-- Feature overlap (does it have relevant features?)
-- Category/type relevance
-
-Respond in JSON format with an array of the selected builds:
-{
-  "selections": [
-    {
-      "index": 0,
-      "relevanceScore": 95,
-      "reasoning": "This build is highly relevant because..."
-    }
-  ]
+function escapeLike(s: string) {
+  return s.replace(/[%_\\]/g, (ch) => "\\" + ch);
 }
 
-Order by relevance (most relevant first). Only include the top ${limit} builds.`;
-
-  try {
-    const response = await openai.chat.completions.create({
-      model: "gpt-5-mini",
-      messages: [{ role: "user", content: prompt }],
-      response_format: { type: "json_object" },
-    });
-
-    const result = JSON.parse(response.choices[0].message.content || "{}");
-    const selections = result.selections || [];
-
-    // Map AI selections back to builds with scores
-    const searchResults: SearchResult[] = selections.map((selection: any) => {
-      const build = builds[selection.index];
-      return {
-        ...build,
-        score: selection.relevanceScore || 0,
-        matchReason: selection.reasoning || "Selected by AI",
-      };
-    });
-
-    return searchResults;
-  } catch (error) {
-    console.error("Error getting AI selections:", error);
-    // Fallback: return first N builds
-    return builds.slice(0, limit).map((build, idx) => ({
-      ...build,
-      score: 100 - idx * 10,
-      matchReason: "Fallback selection due to AI error",
-    }));
-  }
-}
-
-export async function searchBuilds(db: postgres.Sql, query: string, limit: number = 5): Promise<SearchResult[]> {
-  console.log(`🔍 Searching for: "${query}"`);
-
-  const builds = await db<Build[]>`
-    SELECT 
-      id,
-      name,
-      desc,
-      "buildType",
-      "buildCategory",
-      "githubUrl",
-      "demoUrl",
-      "videoUrl",
-      "imageUrl",
-      "submittedTimestamp"
-    FROM builds
-    WHERE "githubUrl" IS NOT NULL
-    ORDER BY "submittedTimestamp" DESC
-  `;
-
-  console.log(`📊 Found ${builds.length} builds in database`);
-
-  const selectedBuilds = await selectBestBuilds(query, builds, limit);
-
-  console.log(`✅ AI selected ${selectedBuilds.length} relevant results`);
-  return selectedBuilds;
-}
-
-export function formatSearchResults(results: SearchResult[], query: string): string {
-  if (results.length === 0) {
-    return `SpeedRunEthereum Build Search 
-Query: ${query}
-No builds found.`;
-  }
-
-  let output = `SpeedRunEthereum Build Search
-
-Query: ${query}
-
-Top ${results.length} Builds:\n\n`;
-
-  results.forEach((build, index) => {
-    output += `${index + 1}. ${build.name}\n`;
-    output += `   Description: ${build.desc.trim()}\n`;
-    output += `   GitHub: ${build.githubUrl}\n`;
-    output += `   Why it matches: ${build.matchReason}\n\n`;
+async function analyzeQuery(openai: any, idea: string): Promise<BuildQuery> {
+  const resp = await openai.chat.completions.create({
+    model: "gpt-5-mini",
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: SQL_QUERY_PROMPT },
+      { role: "user", content: idea },
+    ],
   });
 
-  return output.trim();
+  let raw: any;
+  try {
+    raw = JSON.parse(resp.choices[0].message.content || "{}");
+  } catch {
+    raw = {};
+  }
+  if (raw.category && !raw.categories) raw.categories = [raw.category].filter(Boolean);
+  if (raw.type && !raw.types) raw.types = [raw.type].filter(Boolean);
+  if (raw.search_fields && !raw.searchFields) raw.searchFields = raw.search_fields;
+
+  try {
+    return BuildQuerySchema.parse(raw);
+  } catch (e) {
+    console.error("analyzeQuery parse error:", e, "Raw response:", raw);
+    return {
+      categories: [],
+      types: [],
+      keywords: [],
+      searchFields: ["desc", "category", "type"],
+    };
+  }
 }
 
-export async function init(server: any, databaseUrl: string) {
+export async function searchBuilds(env: Env, query: string, limit: number = 5) {
+  const openai = new OpenAI({ apiKey: (env as any).OPENAI_API_KEY });
+  const { categories, types, keywords } = await analyzeQuery(openai, query);
+  const typeCatWhere: string[] = [];
+  const keywordsWhere: string[] = [];
+  const params: any[] = [];
+  let p = 1;
+
+  if (categories.length) {
+    typeCatWhere.push(`build_category = ANY($${p++})`);
+    params.push(categories);
+  }
+  if (types.length) {
+    typeCatWhere.push(`build_type = ANY($${p++})`);
+    params.push(types);
+  }
+
+  if (keywords.length) {
+    const patterns = keywords
+      .map((k) => k.trim())
+      .filter(Boolean)
+      .map((k) => `%${escapeLike(k)}%`);
+
+    const clause = patterns.map((_k, i) => `("desc" ILIKE $${p + i} ESCAPE '\\')`).join(" OR ");
+
+    keywordsWhere.push(`(${clause})`);
+    params.push(...patterns);
+    p += patterns.length;
+  }
+
+  const finalWhere =
+    typeCatWhere.length && keywordsWhere.length
+      ? `WHERE (${typeCatWhere.join(" OR ")}) AND ${keywordsWhere.join(" OR ")}`
+      : typeCatWhere.length
+        ? `WHERE ${typeCatWhere.join(" OR ")}`
+        : keywordsWhere.length
+          ? `WHERE ${keywordsWhere.join(" OR ")}`
+          : "";
+
+  const sql = `
+    SELECT
+      name,
+      "desc",
+      build_type,                     
+      build_category, 
+      github_url                 
+    FROM public.builds
+    ${finalWhere}
+    LIMIT ${limit};
+  `;
+  console.log("Final SQL:", sql, params);
+  const validation = validateSqlQuery(sql);
+  if (!validation.isValid) {
+    return createErrorResponse(`Invalid SQL query: ${validation.error}`);
+  }
+  const rows = await withDatabase((env as any).DATABASE_URL, async (db) => {
+    const result = await db.unsafe(sql, params);
+    return result;
+  });
+
+  return rows;
+}
+
+export function registerScaffoldEthTools(server: McpServer, env: Env) {
   server.tool(
     "searchBuilds",
     "Search for Scaffold-ETH 2 builds on speedrunethereum.com similar to your project idea",
@@ -144,20 +120,9 @@ export async function init(server: any, databaseUrl: string) {
     },
     async ({ query, limit = 5 }) => {
       try {
-        const db = getDb(databaseUrl);
-
-        const results = await searchBuilds(db, query, limit);
-        const formattedOutput = formatSearchResults(results, query);
-
-        await db.end();
-
+        const results = await searchBuilds(env, query, limit);
         return {
-          content: [
-            {
-              type: "text",
-              text: formattedOutput,
-            },
-          ],
+          content: [{ type: "text", text: JSON.stringify(results) }],
         };
       } catch (error) {
         console.error("searchBuilds error:", error);
