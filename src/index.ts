@@ -1,8 +1,7 @@
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
-import { withDatabase } from "./database/utils";
 import { closeDb } from "./database/connection";
+import { registerAllTools } from "./tools/register-tools";
 
 // Simple MCP server for speedrunethereum.com build discovery
 export class SpeedrunMCP extends McpAgent<Env, Record<string, never>, Record<string, never>> {
@@ -31,40 +30,7 @@ export class SpeedrunMCP extends McpAgent<Env, Record<string, never>, Record<str
   }
 
   async init() {
-    // Register speedrun build search tool
-    this.server.tool(
-      "searchBuilds",
-      "Search for Scaffold-ETH 2 builds on speedrunethereum.com similar to your project idea",
-      {
-        query: z.string().min(1).describe("Description of what you want to build (e.g., 'DEX', 'NFT marketplace', 'voting system')"),
-        limit: z.number().optional().default(5).describe("Maximum number of builds to return (default: 5)"),
-      },
-      async ({ query, limit = 5 }) => {
-        try {
-          // TODO: Implement actual search logic
-          // For now, return a placeholder response
-          return {
-            content: [
-              {
-                type: "text",
-                text: `🏗️ **SpeedRunEthereum Build Search**\n\n**Query:** "${query}"\n\n**Placeholder Response:**\nSearch functionality will be implemented to find Scaffold-ETH 2 builds similar to: "${query}"\n\n**Limit:** ${limit} builds\n\n*This will connect to the speedrunethereum.com database to find relevant builds...*`,
-              },
-            ],
-          };
-        } catch (error) {
-          console.error("searchBuilds error:", error);
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Error searching builds: ${error instanceof Error ? error.message : String(error)}`,
-                isError: true,
-              },
-            ],
-          };
-        }
-      },
-    );
+    registerAllTools(this.server, this.env);
   }
 }
 
